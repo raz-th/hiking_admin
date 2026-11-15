@@ -1,0 +1,114 @@
+/* =========================================================
+   Trasee: list (left) · map (middle) · segments (right)
+   Fills the space next to the sidebar, edge to edge.
+   ========================================================= */
+
+.main-content {
+    /* cancel .app-main padding so the editor uses the whole area */
+    margin: -28px -36px -48px;
+    height: 100vh;
+    display: grid;
+    grid-template-columns: minmax(260px, 1fr) minmax(0, 2fr) minmax(280px, 1fr);
+    background: var(--bg);
+    overflow: hidden;
+}
+
+/* ---------- side panels ---------- */
+.panel-hikes,
+.panel-segments {
+    min-width: 0;
+    background: var(--panel);
+    padding: 20px 18px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+
+.panel-hikes { border-right: 1px solid var(--line); }
+.panel-segments { border-left: 1px solid var(--line); }
+
+/* ---------- map ---------- */
+.panel-map {
+    position: relative;
+    min-width: 0;
+    background: #1a1b19;
+}
+
+/* ---------- buttons ---------- */
+.btn-primary {
+    width: 100%;
+    padding: 10px 14px;
+    border: none;
+    border-radius: 9px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: filter 0.12s, transform 0.06s;
+}
+
+.btn-primary:hover { filter: brightness(1.06); }
+.btn-primary:active { transform: translateY(1px); }
+.btn-primary:disabled { opacity: 0.45; cursor: not-allowed; filter: none; }
+
+/* ---------- segment cards (drag & drop) ---------- */
+.segment-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    cursor: grab;
+    user-select: none;
+    transition: background 0.12s, border-color 0.12s;
+}
+
+.segment-item:hover {
+    background: #20231e;
+    border-color: rgba(255, 255, 255, 0.12);
+}
+
+.segment-item:active { cursor: grabbing; }
+
+/* ---------- narrower screens: map on top, panels below ---------- */
+@media (max-width: 1100px) {
+    .main-content {
+        height: auto;
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: 55vh auto;
+        overflow: visible;
+    }
+
+    .panel-map {
+        grid-column: 1 / -1;
+        grid-row: 1;
+    }
+
+    .panel-hikes,
+    .panel-segments {
+        grid-row: 2;
+        max-height: 70vh;
+        border: none;
+        border-top: 1px solid var(--line);
+    }
+
+    .panel-segments { border-left: 1px solid var(--line); }
+}
+
+@media (max-width: 900px) {
+    /* matches .app-main padding on small screens */
+    .main-content {
+        margin: -20px -16px -40px;
+        grid-template-columns: 1fr;
+    }
+
+    .panel-segments { border-left: none; }
+}

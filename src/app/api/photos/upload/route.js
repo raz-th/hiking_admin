@@ -1,7 +1,7 @@
 import { db, json, setTrailPhoto, requireAdmin } from '../../../../lib/adminServer';
 
 // POST { trailId, image: base64 jpeg (already resized in the browser), credit }
-// your own photo: goes straight on the trail, and is kept in the history as an approved proposal
+// your own photo: goes straight on the trail and is kept in the history as an approved proposal
 export async function POST(req) {
     const denied = await requireAdmin();
     if (denied) return denied;

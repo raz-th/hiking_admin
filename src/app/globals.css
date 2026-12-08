@@ -12,6 +12,14 @@
   --radius: 12px;
 }
 
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+}
+html:has(.pub) { background: #f4f1e8; color-scheme: light; }
+.pub { background: #f4f1e8; color: var(--ink); color-scheme: light; }
 * {
   box-sizing: border-box;
 }

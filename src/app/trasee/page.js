@@ -14,7 +14,8 @@ import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSo
 
 const LIST_COLS = `id, name, search_name, distance_km, segment_count, regions, search_regions,
     elevation_gain_m, max_elevation_m, featured, image_url, description_source,
-    marking, marking_color, marking_shape, near_town, from_name, to_name, osm_id`;
+    marking, marking_color, marking_shape, near_town, from_name, to_name, osm_id, places,
+    bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat`;
 
 const ROLES = { alternative: 'Variantă', excursion: 'Excursie', approach: 'Acces', branch: 'Ramificație' };
 const COLORS = { red: ['Roșu', '#C8232C'], blue: ['Albastru', '#1D58B8'], yellow: ['Galben', '#E9B800'] };
@@ -40,6 +41,35 @@ const issues = (t) => ({
     no_town: !t.near_town,
     no_ends: !t.from_name || !t.to_name,
 });
+// km from a point to a trail's bounding box (0 = the trail passes around it)
+function boxDistance(lon, lat, t) {
+    if (t.bbox_min_lon == null) return Infinity;
+    const cx = Math.min(Math.max(lon, t.bbox_min_lon), t.bbox_max_lon);
+    const cy = Math.min(Math.max(lat, t.bbox_min_lat), t.bbox_max_lat);
+    return Math.hypot((cx - lon) * Math.cos((lat * Math.PI) / 180) * 111.32, (cy - lat) * 110.57);
+}
+const thumb = (c, w = 500) => (c.thumb_url || c.url || '').replace(/\/\d+px-/, `/${w}px-`);
+const fmtDist = (m) => (m == null ? null : m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`);
+const photoLine = (c) => [c.author && `Foto: ${c.author}`, c.license, fmtDist(c.distance_m)].filter(Boolean).join(' · ');
+
+// resize in the browser so the upload stays small
+function resizeToJpeg(file, max = 1600) {
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+            const k = Math.min(1, max / Math.max(img.width, img.height));
+            const c = document.createElement('canvas');
+            c.width = Math.round(img.width * k);
+            c.height = Math.round(img.height * k);
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            URL.revokeObjectURL(img.src);
+            resolve(c.toDataURL('image/jpeg', 0.85));
+        };
+        img.onerror = reject;
+        img.src = URL.createObjectURL(file);
+    });
+}
+const placeText = (p) => [p.kind, p.area && `jud. ${p.area}`].filter(Boolean).join(', ');
 const toDraft = (t) => Object.fromEntries(EDITABLE.map((k) => [k, Array.isArray(t?.[k]) ? t[k].join(', ') : t?.[k] ?? (k === 'featured' ? false : '')]));
 
 // the painted sign, as it looks on the trees
@@ -67,6 +97,11 @@ export default function TraseePage() {
     const [problem, setProblem] = useState('all');
     const [sortBy, setSortBy] = useState('name');
     const [featuredOnly, setFeaturedOnly] = useState(false);
+    // place search: villages, peaks, huts... looked up when the text is not (only) a trail name
+    const [places, setPlaces] = useState({ key: '', list: [] });
+    const [picked, setPicked] = useState(0);
+    const [nearMode, setNearMode] = useState('auto'); // auto: on when no name matches
+    const [radius, setRadius] = useState(10);
 
     // ---------- selected trail ----------
     const [activeTrail, setActiveTrail] = useState(null);
@@ -189,13 +224,111 @@ export default function TraseePage() {
         setBusy('');
     };
 
+    // ---------- photo tab: everything for this one trail ----------
+    const [photos, setPhotos] = useState({ id: null, pending: [], history: [], loading: false });
+    const [preview, setPreview] = useState(null);   // candidate shown big
+    const [photoRadius, setPhotoRadius] = useState(3000);
+    const [credit, setCredit] = useState('');
+    const [people, setPeople] = useState([]);       // user suggestions for the author field
+    const [peopleOpen, setPeopleOpen] = useState(false);
+    const [peopleIndex, setPeopleIndex] = useState(0);
+
+    useEffect(() => {
+        const q = credit.trim().replace(/^@/, '');
+        if (q.length < 2) { setPeople([]); return; }
+        let live = true;
+        const id = setTimeout(async () => {
+            try {
+                const list = await adminFetch(`/api/users/search?q=${encodeURIComponent(q)}`);
+                if (live) { setPeople(Array.isArray(list) ? list : []); setPeopleIndex(0); }
+            } catch { if (live) setPeople([]); }
+        }, 200);
+        return () => { live = false; clearTimeout(id); };
+    }, [credit]);
+
+    const pickPerson = (u) => {
+        setCredit(u.username && u.name && u.name !== u.username ? `${u.name} (@${u.username})` : u.username ? `@${u.username}` : u.name || '');
+        setPeopleOpen(false);
+    };
+    const fileRef = useRef(null);
+
+    const loadPhotos = useCallback(async (id) => {
+        setPhotos((p) => ({ ...p, id, loading: true }));
+        try {
+            const r = await adminFetch(`/api/photos/trail?id=${encodeURIComponent(id)}`);
+            setPhotos({ id, pending: r.pending, history: r.history, loading: false });
+            setPreview((cur) => (cur && r.pending.some((c) => c.id === cur.id) ? cur : r.pending[0] || null));
+        } catch (e) {
+            setPhotos({ id, pending: [], history: [], loading: false });
+            say(e.message, 'err');
+        }
+    }, []);
+
+    useEffect(() => {
+        if (tab === 'photo' && full?.id && photos.id !== full.id) { setPreview(null); loadPhotos(full.id); }
+    }, [tab, full?.id, photos.id, loadPhotos]);
+
+    const applyPhoto = (url, meta) => {
+        setFull((f) => ({ ...f, image_url: url, ...meta }));
+        setTrails((list) => list.map((t) => (t.id === full.id ? { ...t, image_url: url } : t)));
+    };
+
     const suggestPhotos = async () => {
         if (!full) return;
         setBusy('suggest');
         try {
-            const r = await adminFetch('/api/photos/suggest', { method: 'POST', body: JSON.stringify({ trailId: full.id }) });
-            say(r.added ? `${r.added} propuneri noi. Le aprobi în /poze.` : 'Nu am găsit poze noi lângă traseu.', r.added ? 'ok' : 'info');
+            const r = await adminFetch('/api/photos/suggest', { method: 'POST', body: JSON.stringify({ trailId: full.id, radius: photoRadius }) });
+            say(r.added ? `${r.added} propuneri noi` : `Nimic nou pe o rază de ${photoRadius / 1000} km. Încearcă o rază mai mare.`, r.added ? 'ok' : 'info');
+            await loadPhotos(full.id);
         } catch (e) { say(e.message, 'err'); }
+        setBusy('');
+    };
+
+    const approvePhoto = async (c) => {
+        setBusy(`ok-${c.id}`);
+        try {
+            const r = await adminFetch('/api/photos/approve', { method: 'POST', body: JSON.stringify({ candidateId: c.id }) });
+            applyPhoto(r.url, { image_credit: c.author || null, image_license: c.license || null, image_source: c.page_url || null });
+            say('Poza e pe traseu');
+            setPreview(null);
+            await loadPhotos(full.id);
+        } catch (e) { say(e.message, 'err'); }
+        setBusy('');
+    };
+
+    const rejectPhoto = async (c) => {
+        try {
+            await adminFetch('/api/photos/reject', { method: 'POST', body: JSON.stringify({ candidateId: c.id }) });
+            setPhotos((p) => {
+                const pending = p.pending.filter((x) => x.id !== c.id);
+                const i = p.pending.findIndex((x) => x.id === c.id);
+                setPreview(pending[Math.min(i, pending.length - 1)] || null);
+                return { ...p, pending, history: [{ ...c, status: 'rejected' }, ...p.history] };
+            });
+        } catch (e) { say(e.message, 'err'); }
+    };
+
+    const rejectAll = async () => {
+        if (!photos.pending.length) return;
+        try {
+            await adminFetch('/api/photos/reject', { method: 'POST', body: JSON.stringify({ trailId: full.id }) });
+            setPreview(null);
+            await loadPhotos(full.id);
+            say('Toate propunerile au fost respinse');
+        } catch (e) { say(e.message, 'err'); }
+    };
+
+    const uploadPhoto = async (file) => {
+        if (!file || !full) return;
+        setBusy('upload');
+        try {
+            const image = await resizeToJpeg(file);
+            const r = await adminFetch('/api/photos/upload', { method: 'POST', body: JSON.stringify({ trailId: full.id, image, credit: credit.trim() || null }) });
+            applyPhoto(r.url, { image_credit: credit.trim() || null, image_license: null, image_source: null });
+            say('Poza ta e pe traseu');
+            await loadPhotos(full.id);
+        } catch (e) { say(e.message, 'err'); }
+        if (fileRef.current) fileRef.current.value = '';
         setBusy('');
     };
 
@@ -303,22 +436,68 @@ export default function TraseePage() {
         return c;
     }, [trails]);
 
-    const filteredTrails = useMemo(() => {
-        const q = norm(searchQuery);
-        let r = trails.filter((t) => {
-            if (q && !norm([t.name, t.id, t.search_name, t.search_regions, t.near_town, t.from_name, t.to_name, ...(t.regions || [])].join(' ')).includes(q)) return false;
-            if (selectedRegion !== 'all' && !(t.regions || []).includes(selectedRegion)) return false;
-            if (featuredOnly && !t.featured) return false;
-            if (problem !== 'all' && !issues(t)[problem]) return false;
-            const d = Number(t.distance_km) || 0;
-            switch (distanceFilter) {
-                case 'under10': return d < 10;
-                case '10to30': return d >= 10 && d < 30;
-                case '30to50': return d >= 30 && d < 50;
-                case 'over50': return d >= 50;
-                default: return true;
+    const qKey = norm(searchQuery);
+    const words = useMemo(() => qKey.split(/\s+/).filter(Boolean), [qKey]);
+
+    useEffect(() => {
+        if (qKey.length < 3 || /^\d+$/.test(qKey)) return;
+        let live = true;
+        const id = setTimeout(async () => {
+            const cacheKey = `loc:${qKey}`;
+            let list = null;
+            try { list = JSON.parse(sessionStorage.getItem(cacheKey)); } catch {}
+            if (!list) {
+                try {
+                    list = await adminFetch(`/api/locuri?q=${encodeURIComponent(qKey)}`);
+                    sessionStorage.setItem(cacheKey, JSON.stringify(list));
+                } catch { list = []; }
             }
+            if (live) { setPlaces({ key: qKey, list }); setPicked(0); setNearMode('auto'); }
+        }, 350);
+        return () => { live = false; clearTimeout(id); };
+    }, [qKey]);
+
+    const placeList = places.key === qKey ? places.list : [];
+    const place = placeList[picked] || null;
+
+    const passesOther = useCallback((t) => {
+        if (selectedRegion !== 'all' && !(t.regions || []).includes(selectedRegion)) return false;
+        if (featuredOnly && !t.featured) return false;
+        if (problem !== 'all' && !issues(t)[problem]) return false;
+        const d = Number(t.distance_km) || 0;
+        switch (distanceFilter) {
+            case 'under10': return d < 10;
+            case '10to30': return d >= 10 && d < 30;
+            case '30to50': return d >= 30 && d < 50;
+            case 'over50': return d >= 50;
+            default: return true;
+        }
+    }, [selectedRegion, featuredOnly, problem, distanceFilter]);
+
+    // every word must appear somewhere: name, id, zone, town, ends or places on the way
+    const textMatches = useMemo(() => {
+        if (!words.length) return null;
+        return trails.filter((t) => {
+            const hay = norm([t.name, t.id, t.search_name, t.search_regions, t.near_town, t.from_name, t.to_name, ...(t.regions || []), ...(t.places || []).map((p) => (typeof p === 'string' ? p : p?.name))].join(' '));
+            return words.every((w) => hay.includes(w));
         });
+    }, [trails, words]);
+
+    const nearActive = !!place && (nearMode === 'on' || (nearMode === 'auto' && !textMatches?.length));
+
+    const nearDist = useMemo(() => {
+        if (!nearActive) return null;
+        const m = new Map();
+        for (const t of trails) {
+            const d = boxDistance(place.lon, place.lat, t);
+            if (d <= radius) m.set(t.id, d);
+        }
+        return m;
+    }, [nearActive, place, trails, radius]);
+
+    const filteredTrails = useMemo(() => {
+        const base = nearDist ? trails.filter((t) => nearDist.has(t.id)) : textMatches ?? trails;
+        const r = base.filter(passesOther);
         const num = (v) => Number(v) || 0;
         r.sort((a, b) => {
             switch (sortBy) {
@@ -328,15 +507,17 @@ export default function TraseePage() {
                 case 'elevation': return num(b.elevation_gain_m) - num(a.elevation_gain_m);
                 case 'height': return num(b.max_elevation_m) - num(a.max_elevation_m);
                 case 'problems': return Object.values(issues(b)).filter(Boolean).length - Object.values(issues(a)).filter(Boolean).length;
-                default: return (a.name || '').localeCompare(b.name || '', 'ro');
+                default:
+                    if (nearDist) return nearDist.get(a.id) - nearDist.get(b.id); // closest first
+                    return (a.name || '').localeCompare(b.name || '', 'ro');
             }
         });
         return r;
-    }, [trails, searchQuery, selectedRegion, distanceFilter, sortBy, featuredOnly, problem]);
+    }, [trails, textMatches, nearDist, passesOther, sortBy]);
 
     const resetFilters = () => {
         setSearchQuery(''); setSelectedRegion('all'); setDistanceFilter('all');
-        setSortBy('name'); setFeaturedOnly(false); setProblem('all');
+        setSortBy('name'); setFeaturedOnly(false); setProblem('all'); setNearMode('auto');
     };
 
     // ---------- keyboard: ↑/↓ or J/K move through the list, Ctrl+S saves ----------
@@ -386,10 +567,39 @@ export default function TraseePage() {
                 <input
                     type="search"
                     className="te-input"
-                    placeholder="Caută nume, zonă, oraș, id…"
+                    placeholder="Caută traseu, zonă, id sau un loc (sat, vârf, cabană)…"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                 />
+
+                {place && (
+                    <div className={`te-place${nearActive ? ' on' : ''}`}>
+                        <button className="te-place-main" onClick={() => setNearMode(nearActive ? 'off' : 'on')}>
+                            <span className="te-place-pin" aria-hidden="true" />
+                            <span>
+                                <strong>{nearActive ? 'Pe lângă' : 'Caută pe lângă'} {place.name}</strong>
+                                <small>{placeText(place) || 'loc'}{nearActive ? ` · ${filteredTrails.length} trasee` : ''}</small>
+                            </span>
+                        </button>
+                        {nearActive && (
+                            <div className="te-place-opts">
+                                {[5, 10, 20].map((km) => (
+                                    <button key={km} className={`te-chip${radius === km ? ' on' : ''}`} onClick={() => setRadius(km)}>{km} km</button>
+                                ))}
+                                <button className="te-link" onClick={() => setNearMode('off')}>după nume</button>
+                            </div>
+                        )}
+                        {placeList.length > 1 && (
+                            <div className="te-place-opts">
+                                {placeList.map((p, i) => (
+                                    <button key={`${p.name}${p.lon}`} className={`te-chip${i === picked ? ' on' : ''}`} onClick={() => { setPicked(i); setNearMode('on'); }}>
+                                        {p.name}{p.area && <span>{p.area}</span>}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
 
                 <div className="te-chips">
                     {Object.entries(PROBLEMS).map(([k, label]) => (
@@ -449,7 +659,7 @@ export default function TraseePage() {
                                         {t.featured && <span className="te-star" title="Recomandat">★</span>}
                                     </div>
                                     <div className="te-row-meta">
-                                        {[t.regions?.[0], t.distance_km && `${t.distance_km} km`, t.elevation_gain_m != null && `↑${t.elevation_gain_m} m`, `${t.segment_count || 0} seg.`].filter(Boolean).join('  ·  ')}
+                                        {[nearDist && (nearDist.get(t.id) < 1 ? 'chiar acolo' : `~${Math.round(nearDist.get(t.id))} km de ${place.name}`), t.regions?.[0], t.distance_km && `${t.distance_km} km`, t.elevation_gain_m != null && `↑${t.elevation_gain_m} m`, `${t.segment_count || 0} seg.`].filter(Boolean).join('  ·  ')}
                                     </div>
                                     {missing.length > 0 && (
                                         <div className="te-row-missing">
@@ -662,22 +872,133 @@ export default function TraseePage() {
                         {/* ---------- photo ---------- */}
                         {tab === 'photo' && (
                             <div className="te-photo">
-                                {full.image_url ? (
-                                    <>
-                                        <img src={full.image_url} alt="" />
-                                        <p className="te-muted">
-                                            {[full.image_credit && `Foto: ${full.image_credit}`, full.image_license].filter(Boolean).join(' · ') || 'Fără autor completat'}
-                                            {full.image_source && <> · <a href={full.image_source} target="_blank" rel="noreferrer">sursa</a></>}
-                                        </p>
-                                    </>
-                                ) : (
-                                    <div className="te-photo-empty">Traseul nu are poză. În aplicație apare harta lui.</div>
+                                <section>
+                                    <div className="te-field-head"><span>Poza actuală</span></div>
+                                    {full.image_url ? (
+                                        <>
+                                            <img className="te-photo-current" src={full.image_url} alt="" />
+                                            <p className="te-muted">
+                                                {[full.image_credit && `Foto: ${full.image_credit}`, full.image_license].filter(Boolean).join(' · ') || 'Fără autor completat'}
+                                                {full.image_source && <> · <a href={full.image_source} target="_blank" rel="noreferrer">sursa</a></>}
+                                                {' · '}<button className="te-link danger" onClick={removePhoto} disabled={!!busy}>scoate</button>
+                                            </p>
+                                        </>
+                                    ) : (
+                                        <div className="te-photo-empty">Fără poză. În aplicație apare harta traseului.</div>
+                                    )}
+                                </section>
+
+                                <section>
+                                    <div className="te-field-head">
+                                        <span>Propuneri <em>{photos.pending.length || ''}</em></span>
+                                        {photos.pending.length > 1 && <button className="te-link" onClick={rejectAll}>niciuna nu e bună</button>}
+                                    </div>
+
+                                    {preview && (
+                                        <div className="te-photo-preview">
+                                            <a href={preview.page_url || preview.url} target="_blank" rel="noreferrer">
+                                                <img src={thumb(preview, 960)} alt={preview.title || ''} />
+                                            </a>
+                                            <div className="te-photo-info">
+                                                <strong>{preview.title || 'Fără titlu'}</strong>
+                                                <small>{photoLine(preview) || 'Autor necunoscut'}</small>
+                                            </div>
+                                            <div className="te-photo-do">
+                                                <button className="btn-primary" onClick={() => approvePhoto(preview)} disabled={!!busy}>
+                                                    {busy === `ok-${preview.id}` ? 'Se pune…' : 'Pune pe traseu'}
+                                                </button>
+                                                <button className="te-btn" onClick={() => rejectPhoto(preview)} disabled={!!busy}>Nu</button>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {photos.pending.length > 0 && (
+                                        <div className="te-photo-grid">
+                                            {photos.pending.map((c) => (
+                                                <button key={c.id} className={preview?.id === c.id ? 'on' : ''} onClick={() => setPreview(c)} title={c.title || ''}>
+                                                    <img src={thumb(c)} alt="" loading="lazy" />
+                                                    {c.distance_m != null && <span>{fmtDist(c.distance_m)}</span>}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+
+                                    {!photos.loading && !photos.pending.length && (
+                                        <p className="te-muted">Nicio propunere în așteptare.</p>
+                                    )}
+                                    {photos.loading && <p className="te-muted">Se încarcă…</p>}
+
+                                    <div className="te-photo-row">
+                                        <select className="te-input" value={photoRadius} onChange={(e) => setPhotoRadius(Number(e.target.value))}>
+                                            <option value={1000}>pe 1 km de traseu</option>
+                                            <option value={3000}>pe 3 km de traseu</option>
+                                            <option value={6000}>pe 6 km de traseu</option>
+                                            <option value={12000}>pe 12 km de traseu</option>
+                                        </select>
+                                        <button className="te-btn" onClick={suggestPhotos} disabled={!!busy}>{busy === 'suggest' ? 'Caut…' : 'Caută pe Commons'}</button>
+                                    </div>
+                                </section>
+
+                                <section>
+                                    <div className="te-field-head"><span>Poza ta</span></div>
+                                    <div className="te-photo-row">
+                                        <div className="te-people">
+                                            <input
+                                                className="te-input"
+                                                placeholder="Autor: nume sau @utilizator"
+                                                value={credit}
+                                                autoComplete="off"
+                                                onChange={(e) => { setCredit(e.target.value); setPeopleOpen(true); }}
+                                                onFocus={() => setPeopleOpen(true)}
+                                                onBlur={() => setTimeout(() => setPeopleOpen(false), 120)}
+                                                onKeyDown={(e) => {
+                                                    if (!peopleOpen || !people.length) return;
+                                                    if (e.key === 'ArrowDown') { e.preventDefault(); setPeopleIndex((i) => Math.min(people.length - 1, i + 1)); }
+                                                    else if (e.key === 'ArrowUp') { e.preventDefault(); setPeopleIndex((i) => Math.max(0, i - 1)); }
+                                                    else if (e.key === 'Enter') { e.preventDefault(); pickPerson(people[peopleIndex]); }
+                                                    else if (e.key === 'Escape') setPeopleOpen(false);
+                                                }}
+                                            />
+                                            {peopleOpen && people.length > 0 && (
+                                                <ul className="te-people-list">
+                                                    {people.map((u, i) => (
+                                                        <li key={u.id}>
+                                                            <button className={i === peopleIndex ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); pickPerson(u); }} onMouseEnter={() => setPeopleIndex(i)}>
+                                                                {u.avatar ? <img src={u.avatar} alt="" /> : <span className="te-people-letter">{(u.name || u.username || '?')[0].toUpperCase()}</span>}
+                                                                <span>
+                                                                    <strong>{u.name || u.username}</strong>
+                                                                    {u.username && <small>@{u.username}</small>}
+                                                                </span>
+                                                            </button>
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                            )}
+                                        </div>
+                                        <button className="te-btn" onClick={() => fileRef.current?.click()} disabled={!!busy}>{busy === 'upload' ? 'Se urcă…' : 'Alege poza'}</button>
+                                        <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => uploadPhoto(e.target.files?.[0])} />
+                                    </div>
+                                    <p className="te-muted">Se micșorează la 1600 px și se pune direct pe traseu.</p>
+                                </section>
+
+                                {photos.history.length > 0 && (
+                                    <section>
+                                        <div className="te-field-head"><span>Folosite sau respinse înainte</span></div>
+                                        <div className="te-photo-grid small">
+                                            {photos.history.map((c) => (
+                                                <button
+                                                    key={c.id}
+                                                    className={c.status === 'rejected' ? 'off' : ''}
+                                                    title={`${c.status === 'approved' ? 'Folosită' : 'Respinsă'} · click ca s-o pui din nou`}
+                                                    onClick={() => confirm('Pui poza asta din nou pe traseu?') && approvePhoto(c)}
+                                                    disabled={!!busy}
+                                                >
+                                                    <img src={thumb(c)} alt="" loading="lazy" />
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </section>
                                 )}
-                                <div className="te-seg-actions">
-                                    <button className="te-btn" onClick={suggestPhotos} disabled={!!busy}>{busy === 'suggest' ? 'Caut…' : 'Caută propuneri'}</button>
-                                    <a className="te-btn" href="/poze" target="_blank" rel="noreferrer">Deschide /poze</a>
-                                    {full.image_url && <button className="te-btn danger" onClick={removePhoto} disabled={!!busy}>Scoate poza</button>}
-                                </div>
                             </div>
                         )}
                     </>

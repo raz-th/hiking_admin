@@ -1,29 +1,29 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { createClient } from '@supabase/supabase-js';
-
-// export const runtime = 'nodejs';
+import { NextResponse } from 'next/server';
+import { requireAdmin } from '../../../../lib/adminAuth';
+import { supabaseAdmin } from '../../../../lib/supabaseAdmin';
 
 const run = promisify(execFile);
-const admin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 
+// POST { id, segments, variants?, recompute? }
+// same login check as the other admin routes (no more x-admin-secret), and variants are saved too
 export async function POST(req) {
-    if (req.headers.get('x-admin-secret') !== process.env.ADMIN_SECRET) {
-        return Response.json({ error: 'unauthorized' }, { status: 401 });
-    }
-    const { id, segments, recompute } = await req.json();
+    const denied = await requireAdmin();
+    if (denied) return denied;
+
+    const { id, segments, variants, recompute } = await req.json();
     if (!/^\d+$/.test(String(id)) || !Array.isArray(segments)) {
-        return Response.json({ error: 'bad request' }, { status: 400 });
+        return NextResponse.json({ error: 'bad request' }, { status: 400 });
     }
 
-    const { data, error } = await admin
-        .from('trails')
-        .update({ segments, segment_count: segments.length })
-        .eq('id', id)
-        .select('id');
-    if (error) return Response.json({ error: error.message }, { status: 500 });
-    if (!data.length) return Response.json({ error: 'no row updated' }, { status: 404 });
+    const row = { segments, segment_count: segments.length };
+    if (Array.isArray(variants)) row.variants = variants;
+
+    const { data, error } = await supabaseAdmin().from('trails').update(row).eq('id', id).select('id');
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (!data.length) return NextResponse.json({ error: 'no row updated' }, { status: 404 });
 
     let elevation = null;
     if (recompute) {
@@ -43,5 +43,5 @@ export async function POST(req) {
         }
     }
 
-    return Response.json({ ok: true, elevation });
+    return NextResponse.json({ ok: true, elevation });
 }

@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import {
-    LayoutDashboard, Route, Activity, Flag, MessageSquare, Users, Bell, LogOut,
+    LayoutDashboard, Route, Activity, Images, Flag, MessageSquare, Users, Bell, LogOut,
 } from 'lucide-react';
 import { supabaseBrowser } from '../lib/supabase/browser';
 import { adminFetch } from '../lib/adminFetch';
@@ -18,6 +18,7 @@ const GROUPS = [
         items: [
             { href: '/trasee', label: 'Trasee', icon: Route },
             { href: '/piste', label: 'Piste de alergare', icon: Activity },
+            { href: '/poze', label: 'Poze trasee', icon: Images },
         ],
     },
     {

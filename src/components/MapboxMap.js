@@ -258,7 +258,7 @@ export function MapboxMap({
                     zoom: 7
                 }}
                 mapboxAccessToken={mapboxToken}
-                mapStyle="mapbox://styles/mapbox/outdoors-v12"
+                mapStyle="mapbox://styles/raz-th/cmwaqfx60006201sbgwhj9ixn"
                 style={{ width: '100%', height: '100%' }}
             >
                 {variantsGeojson.features.length > 0 && (
